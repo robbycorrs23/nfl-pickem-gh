@@ -83,14 +83,18 @@ link can view it. It shows:
 
 ## Auto-grading via ESPN
 
-The API polls ESPN's public scoreboard endpoint
-(`site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard`, no API key
-needed) every 5 minutes for any week that still has undecided games, matches
-events to our games by team name, and fills in the winner once a game goes
-final. A manually-set result (via the admin page) always takes precedence
-and is never overwritten by auto-sync. This only works for a week that has
-`espnWeek` set to the real NFL week number (see below) — otherwise, mark
-results manually.
+Every 5 minutes the API reads final scores from TuddyBowl
+(`tuddybowl.com/api/live-stats/scores`), the one app on the server that polls
+ESPN for scores, matches them to our games by team name, and fills in the
+winner. A tie counts as final with nobody's pick correct. A manually-set
+result (via the admin page) always takes precedence and is never overwritten.
+This only works for a week that has `espnWeek` set to the real NFL week
+number (see below); otherwise, mark results manually.
+
+Every 2 hours it also refreshes kickoff times and point spreads from ESPN for
+weeks with games in the next 8 days (`syncUpcomingGames`). Picks lock at
+kickoff, so this is what keeps the lock right when the NFL sets or moves a
+game time.
 
 ## Commissioner admin page
 

@@ -25,16 +25,21 @@ CREATE TABLE IF NOT EXISTS games (
   home_city     TEXT NOT NULL,
   home_name     TEXT NOT NULL,
   kickoff       TIMESTAMPTZ NOT NULL,
-  winner_side   TEXT CHECK (winner_side IN ('home', 'away')),
+  winner_side   TEXT CHECK (winner_side IN ('home', 'away', 'tie')),
   result_source TEXT CHECK (result_source IN ('espn', 'manual')),
   updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE INDEX IF NOT EXISTS idx_games_week ON games(week_id);
 
+-- Databases created before ties were supported only allow 'home'/'away'.
+ALTER TABLE games DROP CONSTRAINT IF EXISTS games_winner_side_check;
+ALTER TABLE games ADD CONSTRAINT games_winner_side_check
+  CHECK (winner_side IN ('home', 'away', 'tie'));
+
 -- Point spread shown on the pick card (display only, never affects
 -- grading), e.g. 'Seahawks -2.5'. Refreshed from ESPN every 2 hours until
--- each game's kickoff - see syncUpcomingSpreads() in server/src/espn.js.
+-- each game's kickoff - see syncUpcomingGames() in server/src/espn.js.
 ALTER TABLE games ADD COLUMN IF NOT EXISTS spread TEXT;
 ALTER TABLE games ADD COLUMN IF NOT EXISTS spread_updated_at TIMESTAMPTZ;
 

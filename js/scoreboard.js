@@ -118,9 +118,14 @@
   }
 
   function renderBreakdown(picks, games) {
+    // Keep whatever's expanded expanded when a refresh redraws the list.
+    const openGameIds = new Set(
+      Array.from(breakdownListEl.querySelectorAll("details[open]")).map((el) => el.dataset.gameId)
+    );
     breakdownListEl.innerHTML = games
       .map((game) => {
         const isDecided = Boolean(game.winnerSide);
+        const isTie = game.winnerSide === "tie";
         const winnerName = isDecided ? (game.winnerSide === "home" ? game.home.name : game.away.name) : null;
 
         const rows = picks
@@ -154,7 +159,9 @@
             let statusClass = "pick-list__item--pending";
             let statusText = "Pending";
             let mark = "&middot;";
-            if (isDecided) {
+            if (isTie) {
+              statusText = "Tie";
+            } else if (isDecided) {
               const correct = pick === game.winnerSide;
               statusClass = correct ? "pick-list__item--correct" : "pick-list__item--incorrect";
               statusText = correct ? "Correct" : "Incorrect";
@@ -172,11 +179,11 @@
           .join("");
 
         return `
-          <details class="game-breakdown">
+          <details class="game-breakdown" data-game-id="${escapeHtml(game.id)}"${openGameIds.has(game.id) ? " open" : ""}>
             <summary class="game-breakdown__summary">
               <span class="game-breakdown__matchup">${escapeHtml(game.away.name)} <span aria-hidden="true">@</span> ${escapeHtml(game.home.name)}</span>
               <span class="game-breakdown__result-badge ${isDecided ? "is-decided" : "is-pending"}">
-                ${isDecided ? `${escapeHtml(winnerName)} won${resultBadge(game.resultSource)}` : "Not final yet"}
+                ${isDecided ? `${isTie ? "Tie game" : `${escapeHtml(winnerName)} won`}${resultBadge(game.resultSource)}` : "Not final yet"}
               </span>
             </summary>
             <ul class="pick-list">${rows}</ul>
@@ -337,18 +344,24 @@
     weekGridEl.innerHTML = `<thead><tr><th scope="col">Player</th>${head}</tr></thead><tbody>${body}</tbody>`;
   }
 
-  async function showOverall() {
-    contentEl.hidden = true;
-    emptyStateEl.hidden = true;
-    weekTabsEl.hidden = true;
-    loadErrorEl.hidden = true;
-    overallContentEl.hidden = true;
-    loadingStateEl.hidden = false;
+  // quiet: a background refresh. Leaves what's on screen alone until the new
+  // data is in, and keeps it if the request fails.
+  async function showOverall({ quiet = false } = {}) {
+    if (!quiet) {
+      contentEl.hidden = true;
+      emptyStateEl.hidden = true;
+      weekTabsEl.hidden = true;
+      loadErrorEl.hidden = true;
+      overallContentEl.hidden = true;
+      loadingStateEl.hidden = false;
+    }
 
     try {
       const details = await loadAllWeekDetails();
       if (currentView !== "overall") return; // user switched away while loading
       loadingStateEl.hidden = true;
+      loadErrorEl.hidden = true;
+      emptyStateEl.hidden = true;
 
       if (!details.some((d) => d.picks.length)) {
         emptyStateEl.hidden = false;
@@ -357,6 +370,7 @@
       renderOverall(buildOverall(details));
       overallContentEl.hidden = false;
     } catch (err) {
+      if (quiet || currentView !== "overall") return;
       loadingStateEl.hidden = true;
       loadErrorMessageEl.textContent = err.message || "Couldn't load the overall standings.";
       loadErrorEl.hidden = false;
@@ -380,16 +394,20 @@
     return view === "overall" ? showOverall() : showWeekly();
   }
 
-  async function loadSelectedWeek() {
-    contentEl.hidden = true;
-    emptyStateEl.hidden = true;
-    loadingStateEl.hidden = false;
+  async function loadSelectedWeek({ quiet = false } = {}) {
+    if (!quiet) {
+      contentEl.hidden = true;
+      emptyStateEl.hidden = true;
+      loadingStateEl.hidden = false;
+    }
 
+    const weekId = selectedWeekId;
     try {
-      const weekId = selectedWeekId;
       const detail = await Api.getWeek(weekId, getViewerName());
       if (currentView !== "weekly" || weekId !== selectedWeekId) return; // stale response
       loadingStateEl.hidden = true;
+      loadErrorEl.hidden = true;
+      emptyStateEl.hidden = true;
 
       if (!detail.picks.length) {
         emptyStateEl.hidden = false;
@@ -408,11 +426,35 @@
       renderLeaderboard(rows);
       renderBreakdown(detail.picks, detail.games);
     } catch (err) {
+      if (quiet || currentView !== "weekly" || weekId !== selectedWeekId) return;
       loadingStateEl.hidden = true;
       loadErrorMessageEl.textContent = err.message || "Couldn't load this week.";
       loadErrorEl.hidden = false;
     }
   }
+
+  /* ---------------------------------------------------------
+     Auto-refresh: results come in while the page sits open (or in a
+     background tab / home-screen app), so refetch every couple of minutes
+     while visible, and right away when someone comes back to it.
+     --------------------------------------------------------- */
+
+  const REFRESH_INTERVAL_MS = 2 * 60 * 1000;
+  const REFRESH_MIN_GAP_MS = 15 * 1000;
+  let lastRefreshAt = Date.now();
+
+  function refresh() {
+    if (document.hidden || !allWeeks.length) return;
+    if (Date.now() - lastRefreshAt < REFRESH_MIN_GAP_MS) return;
+    lastRefreshAt = Date.now();
+    allWeekDetails = null;
+    if (currentView === "overall") showOverall({ quiet: true });
+    else loadSelectedWeek({ quiet: true });
+  }
+
+  setInterval(refresh, REFRESH_INTERVAL_MS);
+  document.addEventListener("visibilitychange", refresh);
+  window.addEventListener("pageshow", refresh);
 
   async function init() {
     try {

@@ -470,7 +470,7 @@
                 ${totalPicks ? `<span class="result-option__hint">${pickCountFor(game.id, "home")}/${totalPicks} picked</span>` : ""}
               </button>
             </div>
-            <p class="field-hint">${current ? `Source: ${game.resultSource === "espn" ? "auto-synced from ESPN" : "manually set"}` : "No result yet"}</p>
+            <p class="field-hint">${current === "tie" ? "Tie game. " : ""}${current ? `Source: ${game.resultSource === "espn" ? "auto-synced from ESPN" : "manually set"}` : "No result yet"}</p>
             ${current ? `<button type="button" class="link-btn" data-clear-game="${game.id}">Clear result</button>` : ""}
           </fieldset>
         `;

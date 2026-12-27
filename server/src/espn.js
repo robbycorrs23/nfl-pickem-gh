@@ -14,7 +14,9 @@
  * are still undecided or were previously set by a prior auto-sync.
  */
 
-const ESPN_SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard";
+// Not site.api.espn.com: ESPN answers 403 there for the VPS's IP (since
+// 2026-12). This host serves the same API.
+const ESPN_SCOREBOARD_URL = "https://site.web.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard";
 const TUDDYBOWL_SCORES_URL = "https://tuddybowl.com/api/live-stats/scores";
 
 /**
@@ -107,9 +109,13 @@ async function syncWeekScores(pool, week) {
         r.homeName.toLowerCase() === game.home_name.toLowerCase()
     );
     if (!match || !match.completed || match.homeScore == null || match.awayScore == null) continue;
-    if (match.homeScore === match.awayScore) continue; // no ties in the NFL (well, almost never) — skip ambiguous
+    // A 0-0 "final" is a game whose score never arrived, not a real tie.
+    if (match.homeScore === 0 && match.awayScore === 0) continue;
 
-    const winnerSide = match.homeScore > match.awayScore ? "home" : "away";
+    // A tie counts as final, but nobody's pick is correct.
+    let winnerSide = "tie";
+    if (match.homeScore > match.awayScore) winnerSide = "home";
+    if (match.awayScore > match.homeScore) winnerSide = "away";
     if (game.winner_side === winnerSide && game.result_source === "espn") continue; // no change
 
     await pool.query(
@@ -168,12 +174,19 @@ function formatSpread(competition) {
 }
 
 /**
- * Refreshes the point spread on every game kicking off within the next
- * 8 days (one ESPN call per affected week). A game's spread freezes at
- * kickoff, so everyone sees the line that was up when picks locked. If
- * ESPN has no line for a game, whatever we last stored is kept.
+ * Refreshes kickoff times and point spreads for every week with a game in
+ * the next 8 days (one ESPN call per affected week).
+ *
+ * Kickoffs matter because picks lock on them: weeks are created months
+ * ahead, when late-season games only have a placeholder time (midnight ET),
+ * and the NFL moves games around all season. ESPN's time is only used once
+ * it's a real one (timeValid).
+ *
+ * A game's spread freezes at kickoff, so everyone sees the line that was up
+ * when picks locked. If ESPN has no line for a game, whatever we last
+ * stored is kept.
  */
-async function syncUpcomingSpreads(pool) {
+async function syncUpcomingGames(pool) {
   const { rows: weeks } = await pool.query(
     `SELECT DISTINCT w.* FROM weeks w
      JOIN games g ON g.week_id = w.id
@@ -190,18 +203,18 @@ async function syncUpcomingSpreads(pool) {
         seasonType: week.espn_seasontype,
       });
       const { rows: games } = await pool.query(
-        `SELECT id, away_name, home_name FROM games WHERE week_id = $1 AND kickoff > now()`,
+        `SELECT id, away_name, home_name, kickoff FROM games WHERE week_id = $1`,
         [week.id]
       );
 
-      let updated = 0;
+      let spreads = 0;
+      let kickoffs = 0;
       for (const event of events) {
         const competition = event?.competitions?.[0];
         const competitors = competition?.competitors ?? [];
         const home = competitors.find((c) => c.homeAway === "home")?.team?.name;
         const away = competitors.find((c) => c.homeAway === "away")?.team?.name;
-        const spread = formatSpread(competition);
-        if (!home || !away || !spread) continue;
+        if (!home || !away) continue;
 
         const game = games.find(
           (g) =>
@@ -210,16 +223,31 @@ async function syncUpcomingSpreads(pool) {
         );
         if (!game) continue;
 
+        let kickoff = new Date(game.kickoff);
+        const espnKickoff = new Date(competition.date || event.date);
+        if (
+          competition.timeValid !== false &&
+          !Number.isNaN(espnKickoff.getTime()) &&
+          espnKickoff.getTime() !== kickoff.getTime()
+        ) {
+          await pool.query(`UPDATE games SET kickoff = $1 WHERE id = $2`, [espnKickoff, game.id]);
+          console.log(`[espn] ${game.id} kickoff ${kickoff.toISOString()} -> ${espnKickoff.toISOString()}`);
+          kickoff = espnKickoff;
+          kickoffs += 1;
+        }
+
+        const spread = formatSpread(competition);
+        if (!spread || kickoff.getTime() <= Date.now()) continue;
         await pool.query(`UPDATE games SET spread = $1, spread_updated_at = now() WHERE id = $2`, [
           spread,
           game.id,
         ]);
-        updated += 1;
+        spreads += 1;
       }
-      summary.push({ weekId: week.id, updated, checked: games.length });
+      summary.push({ weekId: week.id, spreads, kickoffs, checked: games.length });
     } catch (err) {
-      console.error(`[espn] spread sync failed for ${week.id}:`, err.message);
-      summary.push({ weekId: week.id, updated: 0, error: err.message });
+      console.error(`[espn] schedule/spread sync failed for ${week.id}:`, err.message);
+      summary.push({ weekId: week.id, spreads: 0, kickoffs: 0, error: err.message });
     }
   }
   return summary;
@@ -245,4 +273,4 @@ async function syncAllPendingWeeks(pool) {
   return summary;
 }
 
-module.exports = { syncWeekScores, syncAllPendingWeeks, syncUpcomingSpreads, fetchWeekSchedule };
+module.exports = { syncWeekScores, syncAllPendingWeeks, syncUpcomingGames, fetchWeekSchedule };
